@@ -51,9 +51,16 @@ jobs:
           [ -z "$WS" ] && { ls -d *.xcodeproj >/dev/null 2>&1; TARGET_ARGS="-project $(ls -d *.xcodeproj | head -1)"; }
           echo "Using: $TARGET_ARGS"
 
-          # Find the actual scheme name (usually = app name / product name)
-          SCHEME=$(xcodebuild -list ${TARGET_ARGS} 2>/dev/null | awk '/Schemes:/,/^$/{if($2!="Schemes:" && NF>=2) print $2}' | head -1)
-          [ -z "$SCHEME" ] && SCHEME="my-app"
+          # Find the actual scheme (Expo normalizes app name; list real schemes, fall back to workspace name)
+          LISTED=$(xcodebuild -list ${TARGET_ARGS} 2>/dev/null || true)
+          echo "$LISTED"
+          SCHEME=""
+          for cand in myapp my-app; do
+            if echo "$LISTED" | grep -q "^  $cand$"; then SCHEME="$cand"; break; fi
+          done
+          # last resort: first non-auto scheme
+          [ -z "$SCHEME" ] && SCHEME=$(echo "$LISTED" | sed -n '/Schemes:/,/Projects:/p' | awk '/^  [a-zA-Z]/{print $1}' | head -1)
+          [ -z "$SCHEME" ] && SCHEME="myapp"
           echo "Scheme: $SCHEME"
 
           xcodebuild \
