@@ -73,14 +73,15 @@ jobs:
             -derivedDataPath dd \
             build
 
-          # Locate the built .app (name may differ from scheme)
-          APP=$(find dd/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)
-          echo "Built app: $APP"
-          [ -n "$APP" ] || { find dd/Build/Products -name '*.app'; exit 1; }
+          # Locate the built .app (absolute path; CWD is ios/ here)
+          APP_REL=$(find dd/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)
+          [ -n "$APP_REL" ] || { find dd/Build/Products -name '*.app'; exit 1; }
+          APP_ABS="$(pwd)/$APP_REL"
+          echo "Built app: $APP_ABS"
 
           cd ..
           rm -rf ipa; mkdir -p ipa/Payload
-          cp -R "$APP" ipa/Payload/
+          cp -R "$APP_ABS" ipa/Payload/
           cd ipa
           zip -qr ../my-app-unsigned.ipa Payload
           cd ..
