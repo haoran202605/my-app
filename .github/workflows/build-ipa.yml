@@ -13,11 +13,12 @@ on:
     branches: [master, main]
 
 env:
-  NODE_VERSION: '20'
+  NODE_VERSION: '24'
 
 jobs:
   build:
     runs-on: macos-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -32,30 +33,55 @@ jobs:
         run: npm ci
 
       - name: Prebuild native iOS project
-        run: npx expo prebuild --clean --platform ios
+        run: |
+          npx expo prebuild --clean --platform ios
+          echo "--- ios/ contents ---"
+          ls -R ios/ | head -50
 
       - name: Compile unsigned .ipa
-        working-directory: ios
         run: |
           set -e
+          cd ios
+          # Auto-detect the Xcode entry point (Expo may emit .xcworkspace or .xcodeproj)
+          WS=""
+          if ls *.xcworkspace >/dev/null 2>&1; then
+            WS=$(ls -d *.xcworkspace | head -1)
+            TARGET_ARGS="-workspace $WS"
+          fi
+          [ -z "$WS" ] && { ls -d *.xcodeproj >/dev/null 2>&1; TARGET_ARGS="-project $(ls -d *.xcodeproj | head -1)"; }
+          echo "Using: $TARGET_ARGS"
+
+          # Find the actual scheme name (usually = app name / product name)
+          SCHEME=$(xcodebuild -list ${TARGET_ARGS} 2>/dev/null | awk '/Schemes:/,/^$/{if($2!="Schemes:" && NF>=2) print $2}' | head -1)
+          [ -z "$SCHEME" ] && SCHEME="my-app"
+          echo "Scheme: $SCHEME"
+
           xcodebuild \
-            -workspace my-app.xcworkspace \
-            -scheme my-app \
+            ${TARGET_ARGS} \
+            -scheme "$SCHEME" \
             -configuration Release \
             -destination 'generic/platform=iOS' \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            -derivedDataPath build \
+            -derivedDataPath dd \
             build
-          APP_PATH="build/Release-iphoneos/my-app.app"
-          [ -d "$APP_PATH" ] || { ls build; exit 1; }
-          mkdir -p ../ipa/Payload
-          cp -R "$APP_PATH" ../ipa/Payload/
-          cd ../ipa
+
+          # Locate the built .app (name may differ from scheme)
+          APP=$(find dd/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)
+          echo "Built app: $APP"
+          [ -n "$APP" ] || { find dd/Build/Products -name '*.app'; exit 1; }
+
+          cd ..
+          rm -rf ipa; mkdir -p ipa/Payload
+          cp -R "$APP" ipa/Payload/
+          cd ipa
           zip -qr ../my-app-unsigned.ipa Payload
+          cd ..
+          echo "Wrote my-app-unsigned.ipa ($(du -h my-app-unsigned.ipa | cut -f1))"
 
       - name: Upload unsigned IPA artifact
         uses: actions/upload-artifact@v4
         with:
           name: my-app-unsigned-ipa
           path: my-app-unsigned.ipa
+          retention-days: 14
