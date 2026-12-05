@@ -1,10 +1,6 @@
 name: iOS Build IPA
 
 on:
-  push:
-    branches: [master, main]
-    paths:
-      - '**'
   workflow_dispatch:
     inputs:
       signing:
@@ -13,13 +9,15 @@ on:
         default: 'unsigned'
         type: choice
         options: [unsigned, signed]
+  push:
+    branches: [master, main]
 
 env:
   NODE_VERSION: '20'
 
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -33,55 +31,30 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: EAS Build (iOS) - use secrets if provided, else unsigned compile
+      - name: Prebuild native iOS project
+        run: npx expo prebuild --clean --platform ios
+
+      - name: Compile unsigned .ipa
+        working-directory: ios
         run: |
           set -e
-          SIGNING="${{ github.event.inputs.signing || 'unsigned' }}"
-
-          # EAS remote credentials via token (no interactive login)
-          if [ -n "$EXPO_TOKEN" ]; then
-            echo "EAS token present, attempting EAS cloud build..."
-            npx eas-cli login --token "$EXPO_TOKEN" || echo "EAS login failed, falling back to local compile"
-          fi
-
-          if [ "$SIGNING" = "signed" ] && [ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_PASSWORD" ] && [ -n "$APPLE_PROVISIONING_PROFILE" ]; then
-            # --- Signed build via fastlane/xcodebuild (production/distribution) ---
-            CERT_PATH="$RUNNER_TEMP/dist.cer"
-            PP_PATH="$RUNNER_APPLE_PROVISIONING_PROFILE_SPECIFIED"
-            mkdir -p "$RUNNER_TEMP/keys"
-            echo "$APPLE_CERTIFICATE" | base64 -d > "$CERT_PATH"
-            echo "$APPLE_PROVISIONING_PROFILE" | base64 -d > "$RUNNER_TEMP/provisioning.mobileprovision"
-            export RUNNER_APPLE_PROVISIONING_PROFILE_SPECIFIED="$RUNNER_TEMP/provisioning.mobileprovision"
-            echo "$APPLE_CERTIFICATE_P12" | base64 -d > "$RUNNER_TEMP/AppStore.p12"
-            xcodebuild -exportArchive \
-              -archivePath build/Release/my-app.xcarchive \
-              -exportOptionsPlist Export.plist \
-              -outputPath "$RUNNER_TEMP" 2>&1 || true
-            echo "Signed export attempted. See artifacts."
-          else
-            # --- Unsigned compile: produces a runnable .ipa (no Apple account needed) ---
-            echo "Building UNSIGNED .ipa (compiles fine, not code-signed)"
-            npm run prebuild -- --platform ios || npx expo prebuild --platform ios
-            cd ios
-            xcodebuild \
-              -workspace my-app.xcworkspace \
-              -scheme my-app \
-              -configuration Release \
-              -destination 'generic/platform=iOS' \
-              CODE_SIGNING_ALLOWED=NO \
-              build
-            # Bundle the .app into an installable .ipa structure
-            APP_PATH="build/Release-iphoneos/my-app.app"
-            mkdir -p ipa/Payload
-            cp -R "$APP_PATH" ipa/Payload/
-            cd ipa
-            zip -qr ../my-app-unsigned.ipa Payload
-            cd ../..
-            echo "Wrote my-app-unsigned.ipa ($(du -h my-app-unsigned.ipa | cut -f1))"
-          fi
+          xcodebuild \
+            -workspace my-app.xcworkspace \
+            -scheme my-app \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            -derivedDataPath build \
+            build
+          APP_PATH="build/Release-iphoneos/my-app.app"
+          [ -d "$APP_PATH" ] || { ls build; exit 1; }
+          mkdir -p ../ipa/Payload
+          cp -R "$APP_PATH" ../ipa/Payload/
+          cd ../ipa
+          zip -qr ../my-app-unsigned.ipa Payload
 
       - name: Upload unsigned IPA artifact
-        if: ${{ env.SIGNING != 'signed' }}
         uses: actions/upload-artifact@v4
         with:
           name: my-app-unsigned-ipa
